@@ -213,6 +213,11 @@ if __name__ == "__main__":
     trained_tokens, step = 0, 0
     if config["checkpoint"]["load_path"]:
         step, trained_tokens = checkpoint_manager.load_checkpoint(model, optimizer, config["checkpoint"]["load_path"])
+        # The data loader keeps its own position and it is not part of the checkpoint. Skip the
+        # micro-batches consumed before the checkpoint so the resumed run continues with the next
+        # unseen batch instead of replaying the start of the dataset.
+        for _ in range(step * data_loader.grad_acc_steps):
+            next(data_loader)
     
     dist.barrier()
     
