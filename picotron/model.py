@@ -109,15 +109,22 @@ class Attention(nn.Module):
     
     def reset_parameters(self):
 
-        def _init_weights(tensor):
+        def _init_weights(module):
+            # Tensor-parallel layers initialise the full (unsharded) weight and keep their own shard.
+            # Initialising module.weight directly would use the shard's fan-in, which inflates the
+            # init range of row-parallel layers (out_proj, down_proj) by sqrt(tp_size).
+            if not isinstance(module, nn.Linear):
+                module.reset_parameters()
+                return
+            tensor = module.weight
             k = 1 / tensor.size(1)
             bound = math.sqrt(k)
             torch.nn.init.uniform_(tensor, -bound, bound)
             
-        _init_weights(self.q_proj.weight)
-        _init_weights(self.k_proj.weight)
-        _init_weights(self.v_proj.weight)
-        _init_weights(self.out_proj.weight)
+        _init_weights(self.q_proj)
+        _init_weights(self.k_proj)
+        _init_weights(self.v_proj)
+        _init_weights(self.out_proj)
 
     def forward(self, x, cos, sin, attention_mask=None, position_ids=None):
         batch_size, seq_length, hidden_dim = x.size()
@@ -172,14 +179,21 @@ class MLP(nn.Module):
     
     def reset_parameters(self):
 
-        def _init_weights(tensor):
+        def _init_weights(module):
+            # Tensor-parallel layers initialise the full (unsharded) weight and keep their own shard.
+            # Initialising module.weight directly would use the shard's fan-in, which inflates the
+            # init range of row-parallel layers (out_proj, down_proj) by sqrt(tp_size).
+            if not isinstance(module, nn.Linear):
+                module.reset_parameters()
+                return
+            tensor = module.weight
             k = 1 / tensor.size(1)
             bound = math.sqrt(k)
             torch.nn.init.uniform_(tensor, -bound, bound)
 
-        _init_weights(self.up_proj.weight)
-        _init_weights(self.gate_proj.weight)
-        _init_weights(self.down_proj.weight)
+        _init_weights(self.up_proj)
+        _init_weights(self.gate_proj)
+        _init_weights(self.down_proj)
  
     def forward(self, x):
         #TODO: dont do single line operations as it is harder to debug
