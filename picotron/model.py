@@ -4,10 +4,22 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from picotron.context_parallel import context_parallel
-from flash_attn.flash_attn_interface import flash_attn_func
-from flash_attn.layers.rotary import apply_rotary_emb
-from flash_attn.ops.triton.layer_norm import layer_norm_fn
 import picotron.process_group_manager as pgm
+
+try:
+    from flash_attn.flash_attn_interface import flash_attn_func
+    from flash_attn.layers.rotary import apply_rotary_emb
+    from flash_attn.ops.triton.layer_norm import layer_norm_fn
+    FLASH_ATTN_AVAILABLE = True
+except ImportError:
+    flash_attn_func = None
+    apply_rotary_emb = None
+    layer_norm_fn = None
+    FLASH_ATTN_AVAILABLE = False
+
+
+def use_flash_attn():
+    return os.getenv("FLASH_ATTEN", "1") == "1" and FLASH_ATTN_AVAILABLE
 
 def apply_rotary_pos_emb(x, cos, sin):
     #TODO: Maybe do class RotaryEmbedding(nn.Module) later
@@ -31,6 +43,8 @@ def get_cos_sin(seq_length, head_dim, base=500000.0):
     return torch.cos(position.float()*theta.float()).to(dtype).repeat(1,2), torch.sin(position.float()*theta.float()).to(dtype).repeat(1,2) # [seq_length, head_dim], [seq_length, head_dim]
 
 def flash_attention(q, k, v, causal = True):
+    if flash_attn_func is None:
+        raise RuntimeError("flash-attn is not installed. Set FLASH_ATTEN=0 to use PyTorch attention.")
     q = q.permute(0, 2, 1, 3) # [batch_size, seq_length, num_head , head_dim]
     k = k.permute(0, 2, 1, 3) # [batch_size, seq_length, num_head , head_dim]
     v = v.permute(0, 2, 1, 3) # [batch_size, seq_length, num_head , head_dim]
@@ -51,6 +65,8 @@ class TritonRMSNorm(nn.Module):
     def forward(
         self, hidden_states, residual=None, dropout_p=0.0, prenorm=False, residual_in_fp32=False, return_dropout_mask=False
     ):
+        if layer_norm_fn is None:
+            raise RuntimeError("flash-attn Triton RMSNorm is unavailable. Set FLASH_ATTEN=0 to use LlamaRMSNorm.")
         return layer_norm_fn(
             hidden_states,
             self.weight,
@@ -124,7 +140,7 @@ class Attention(nn.Module):
         q = self.q_proj(x) # [batch_size, seq_length, num_heads*head_dim]
         k = self.k_proj(x) # [batch_size, seq_length, num_key_values*head_dim]
         v = self.v_proj(x) # [batch_size, seq_length, num_key_values*head_dim]
-        if os.getenv('FLASH_ATTEN', '1') != '1':
+        if not use_flash_attn():
             q = q.view(batch_size, seq_length, self.num_local_heads, self.head_dim).transpose(1, 2)       # [batch_size, num_heads, seq_length, head_dim]
             k = k.view(batch_size, seq_length, self.num_local_kv_heads, self.head_dim).transpose(1, 2)  # [batch_size, num_key_values, seq_length, head_dim]
             v = v.view(batch_size, seq_length, self.num_local_kv_heads, self.head_dim).transpose(1, 2)  # [batch_size, num_key_values, seq_length, head_dim]
@@ -149,7 +165,7 @@ class Attention(nn.Module):
             # Ring attention for context parallelism
             sm_scale = 1.0 / (q.size(-1) ** 0.5)
             out = context_parallel.ring_attention(q, k, v, sm_scale, causal).transpose(1, 2) # [batch_size, seq_length, num_heads, head_dim]
-        elif os.getenv('FLASH_ATTEN', '1') == '1':
+        elif use_flash_attn():
             # flash attention, this is faster! 
             out = flash_attention(q, k, v, causal = causal) # [batch_size, seq_length, num_heads, head_dim] 
         else:
@@ -215,7 +231,7 @@ class DecoderLayer(nn.Module):
     # RMSNorm -> Attention -> Residual -> RMSNorm -> MLP -> Residual
     def __init__(self, config, layer_idx):
         super().__init__()
-        RMSNorm = LlamaRMSNorm if os.getenv('FLASH_ATTEN', '1') != '1' else TritonRMSNorm
+        RMSNorm = LlamaRMSNorm if not use_flash_attn() else TritonRMSNorm
         self.input_layernorm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.post_attention_layernorm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.attention = Attention(config, layer_idx = layer_idx)

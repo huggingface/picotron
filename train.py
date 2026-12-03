@@ -75,6 +75,8 @@ if __name__ == "__main__":
             print("Warning: HF_TOKEN is set in the environment and the config file. Using the environment variable.")
     dtype = torch.bfloat16 if torch.cuda.is_available() and torch.cuda.is_bf16_supported() and not config["distributed"]["use_cpu"] else torch.float32
     assert (dtype == torch.bfloat16 and os.getenv("FLASH_ATTEN") == "1") or os.getenv("FLASH_ATTEN") != "1", "Kernel operations requires dtype=torch.bfloat16"
+    # Keep RoPE tables (picotron/model.py:get_cos_sin) in the same precision as the model; otherwise CPU/float32 runs silently use bfloat16 tables.
+    os.environ["DTYPE"] = "bfloat16" if dtype == torch.bfloat16 else "float32"
 
     local_rank = int(os.environ["LOCAL_RANK"])
     global_rank = int(os.environ["RANK"])
