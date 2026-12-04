@@ -189,7 +189,9 @@ if __name__ == "__main__":
 
     model.to(dtype).to(device)
     
-    if pgm.process_group_manager.dp_world_size > 1:
+    # Gradients must be averaged over data- and context-parallel ranks; wrapping only when dp > 1
+    # left context-parallel ranks (cp > 1, dp == 1) updating with their own partial gradients.
+    if pgm.process_group_manager.cp_dp_world_size > 1:
         model = DataParallelBucket(model)
     
     print(f"init model parallel time: {time.time()-start_time:.2f}s", is_print_rank=is_wandb_rank)
