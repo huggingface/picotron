@@ -104,8 +104,10 @@ def train_step_pipeline_afab(model, data_loader, tensor_shapes, device, dtype):
         
         # calculate loss on the last stage
         if pgm.process_group_manager.pp_is_last_stage:
-            output_tensor = F.cross_entropy(output_tensor.flatten(0, 1), batch["target_ids"].to(device).flatten(), reduction='mean')
-            logging_loss += output_tensor.item() / data_loader.grad_acc_steps
+            # Scale by grad_acc_steps before backward, as train_step() does, so the accumulated gradient
+            # is the mean over micro-batches rather than the sum.
+            output_tensor = F.cross_entropy(output_tensor.flatten(0, 1), batch["target_ids"].to(device).flatten(), reduction='mean') / data_loader.grad_acc_steps
+            logging_loss += output_tensor.item()
 
         # Save input/output activations to reconstruct computation graph during backward pass
         input_tensors.append(input_tensor)
@@ -157,9 +159,10 @@ def train_step_pipeline_1f1b(model, data_loader, tensor_shapes, device, dtype):
         
         # calculate loss on the last stage
         if pgm.process_group_manager.pp_is_last_stage:
-            output_tensor = F.cross_entropy(output_tensor.flatten(0, 1), batch["target_ids"].to(device).flatten(), reduction='mean')
+            # Scale by grad_acc_steps before backward, as train_step() does (see AFAB above).
+            output_tensor = F.cross_entropy(output_tensor.flatten(0, 1), batch["target_ids"].to(device).flatten(), reduction='mean') / data_loader.grad_acc_steps
             nonlocal logging_loss
-            logging_loss += output_tensor.item() / data_loader.grad_acc_steps
+            logging_loss += output_tensor.item()
         return output_tensor
 
     # Warmup Phase: Fill the pipeline with forward passes
