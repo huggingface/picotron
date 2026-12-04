@@ -27,7 +27,7 @@ def pipeline_communicate(operation, device, dtype, tensor=None, shapes=None):
     op = dist.P2POp(dist.isend if is_send else dist.irecv, tensor, peer_rank)
     if VERBOSE: print(f"{operation} | {'sending' if is_send else 'receiving'} {operation.split('_')[1]} {pgm.process_group_manager.pp_rank} {'→' if is_send else '←'} {peer_rank} | STEP:{STEP} | RANK:{pgm.process_group_manager.pp_rank}", flush=True)
     [req.wait() for req in dist.batch_isend_irecv([op])]
-    torch.cuda.synchronize()
+    if torch.cuda.is_available(): torch.cuda.synchronize()  # CPU/gloo runs have no CUDA
     if VERBOSE: STEP += 1
     return tensor if not is_send else None
 
@@ -41,6 +41,6 @@ def bidirectional_pipeline_communicate(operation, send_tensor, recv_shapes, devi
     reqs = dist.batch_isend_irecv([dist.P2POp(dist.isend, send_tensor, peer_rank), dist.P2POp(dist.irecv, recv_tensor, peer_rank)])
     if VERBOSE: print(f"{operation} | sending {'next' if is_fwd else 'prev'} {pgm.process_group_manager.pp_rank} -> {peer_rank} | "f"receiving {'next' if is_fwd else 'prev'} {peer_rank} -> {pgm.process_group_manager.pp_rank} | "f"STEP {STEP=} | RANK:{pgm.process_group_manager.pp_rank}", flush=True)
     [req.wait() for req in reqs]
-    torch.cuda.synchronize()
+    if torch.cuda.is_available(): torch.cuda.synchronize()  # CPU/gloo runs have no CUDA
     if VERBOSE: STEP += 1
     return recv_tensor

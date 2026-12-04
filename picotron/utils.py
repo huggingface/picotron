@@ -4,6 +4,7 @@ import numpy as np
 import builtins
 import fcntl
 import glob
+import importlib.util
 
 import huggingface_hub
 
@@ -72,7 +73,9 @@ def get_num_params(model):
             local_num_params += param.numel()
             
     # Gather parameter counts from all PP ranks
-    param_counts = torch.tensor(local_num_params, device='cuda')
+    # Use CPU tensors for gloo/CPU runs; use CUDA when available.
+    reduce_device = torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu")
+    param_counts = torch.tensor(local_num_params, device=reduce_device)
     
     # Sum up parameters across all PP ranks
     dist.all_reduce(param_counts, op=dist.ReduceOp.SUM, group=pgm.process_group_manager.pp_group)
@@ -105,8 +108,11 @@ def download_model(model_name, hf_token):
     if os.path.exists(os.path.join(dst, "config.json")):
         print(f"Model {model_name} already exists at {dst}")
         return
-    # Download HF model safetensors at the "dst" directory
-    huggingface_hub.constants.HF_HUB_ENABLE_HF_TRANSFER = True
+    # Enable hf_transfer only when it is installed; otherwise fall back to regular HTTP download.
+    has_hf_transfer = importlib.util.find_spec("hf_transfer") is not None
+    huggingface_hub.constants.HF_HUB_ENABLE_HF_TRANSFER = has_hf_transfer
+    if not has_hf_transfer:
+        print("hf_transfer is not installed. Falling back to standard Hugging Face download.")
     print("Downloading SafeTensors files...")
     huggingface_hub.snapshot_download(model_name, repo_type="model", local_dir="hf_model_safetensors", token=hf_token,
                                       allow_patterns=["*.safetensors", "*.json"])
